@@ -19,7 +19,7 @@ fun MainActivity.showSettings(done: () -> Unit) {
     val order = order().toMutableList()
     val photo = FIELDS.associateWith { isOn("p", it) }.toMutableMap()
     val file = FIELDS.associateWith { isOn("f", it) }.toMutableMap()
-    var color = prefs.getInt("color", 0xFF000000L.toInt())
+    var color = prefs.getInt("textColor", -1)
     var update: () -> Unit = {}
 
     fun edit(key: String, name: String) = EditText(act).apply {
@@ -78,12 +78,12 @@ fun MainActivity.showSettings(done: () -> Unit) {
     val labels = CheckBox(act).apply { text = "Подписи «Проект:», «Объект:» на фото"; isChecked = pref("labels", "1") == "1"; page.addView(this) }
     val seps = listOf("_", "-", " ")
     val sep = spinner("Разделитель в имени файла", listOf("Подчёркивание _", "Дефис -", "Пробел"), seps.indexOf(pref("sep", "_")))
-    val date = spinner("Дата", listOf("31.12.2026", "2026-12-31", "31.12.26", "20261231"), DATES.indexOf(pref("date", DATES[0])))
-    val time = spinner("Время", listOf("23:59:59", "23:59", "235959"), TIMES.indexOf(pref("time", TIMES[0])))
+    val date = spinner("Формат даты", listOf("31.12.2026", "2026-12-31", "31.12.26", "20261231"), DATES.indexOf(pref("date", DATES[0])))
+    val time = spinner("Формат времени", listOf("23:59:59", "23:59", "235959"), TIMES.indexOf(pref("time", TIMES[0])))
     title("Пример")
     val sample = TextView(act).also { page.addView(it) }
 
-    title("Цвет фона надписи")
+    title("Цвет текста надписи")
     val grid = GridLayout(act).apply { columnCount = 7; page.addView(this) }
     fun drawColors() {
         grid.removeAllViews()
@@ -104,7 +104,6 @@ fun MainActivity.showSettings(done: () -> Unit) {
     val pos = spinner("Положение надписи", listOf("Снизу слева", "Снизу справа", "Сверху слева", "Сверху справа"), prefs.getInt("pos", 0))
     val formats = formats()
     val format = spinner("Формат фото", formats, formats.indexOf(format()))
-    val custom = edit("custom", "Свой формат, например 5:4")
 
     update = {
         val v = mapOf("проект" to project.text.toString(), "объект" to obj.text.toString(), "примечание" to "текст") +
@@ -126,9 +125,8 @@ fun MainActivity.showSettings(done: () -> Unit) {
                 putString("sep", seps[sep.selectedItemPosition])
                 putString("date", DATES[date.selectedItemPosition])
                 putString("time", TIMES[time.selectedItemPosition])
-                putString("custom", custom.text.toString().trim())
                 putString("format", formats[format.selectedItemPosition])
-                putInt("color", color); putInt("alpha", opacity.progress)
+                putInt("textColor", color); putInt("alpha", opacity.progress)
                 putInt("size", size.progress); putInt("pos", pos.selectedItemPosition)
             }.apply()
             done()

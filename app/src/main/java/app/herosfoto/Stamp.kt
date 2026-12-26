@@ -19,15 +19,19 @@ fun stampValues(now: Date, date: String, time: String, number: Int) = mapOf(
     "номер" to "%03d".format(number)
 )
 
-fun caption(v: Map<String, String>, order: List<String>, labels: Boolean, on: (String) -> Boolean) =
-    order.filter { on(it) && !v[it].isNullOrEmpty() }.joinToString("\n") {
+fun caption(v: Map<String, String>, order: List<String>, labels: Boolean, on: (String) -> Boolean): String {
+    val items = order.filter { on(it) && !v[it].isNullOrEmpty() }
+    // дата и время всегда в одной строке, на месте того поля, что стоит выше
+    val dt = items.filter { it == "дата" || it == "время" }
+    return items.filter { it !in dt.drop(1) }.joinToString("\n") {
         val label = when {
             it == "номер" -> "№ "
             !labels || it == "дата" || it == "время" -> ""
             else -> it.replaceFirstChar { c -> c.uppercase() } + ": "
         }
-        label + v[it]
+        label + if (it in dt) listOf("дата", "время").filter { k -> k in dt }.joinToString(" ") { k -> v[k]!! } else v[it]!!
     }
+}
 
 fun clean(s: String) = s.replace(Regex("[\\\\/:*?\"<>|\\n]"), "-").trim(' ', '.')
 

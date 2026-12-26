@@ -2,7 +2,12 @@ package app.herosfoto
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.util.Size
 import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
@@ -29,9 +34,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var preview: PreviewView
     private lateinit var box: FrameLayout
     private val shots = mutableListOf<View>()
+    private lateinit var thumb: ImageView
+    private var last: Uri? = null
     fun pref(k: String, d: String = "") = prefs.getString(k, d)!!
-    fun formats() = listOf("16:9", "4:3", "3:2", "9:16", "3:4", "2:3", "1:1") +
-        listOf(pref("custom")).filter { Regex("[1-9]\\d{0,2}:[1-9]\\d{0,2}").matches(it) }
+    fun formats() = listOf("16:9", "4:3", "3:2", "9:16", "3:4", "2:3", "1:1")
     fun format() = pref("format").takeIf { it in formats() } ?: "4:3"
     private fun ratio(f: String) = f.split(":").let { it[0].toFloat() / it[1].toFloat() }
     fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -88,11 +94,47 @@ class MainActivity : ComponentActivity() {
         val withNote = button("Фото\n+ текст") { shoot(true) }
         shots.clear(); shots.add(photo); shots.add(withNote)
         shots.forEach { it.isEnabled = !busy }
-        listOf(photo, withNote, button("⚙") { showSettings { fit() } }).forEach {
-            bar.addView(it, LinearLayout.LayoutParams(dp(96), dp(64)).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
+        thumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = GradientDrawable().apply { setColor(Color.DKGRAY); cornerRadius = dp(8).toFloat(); setStroke(dp(2), Color.WHITE) }
+            alpha = 0.7f
+            contentDescription = "Просмотр фото"
+            setOnClickListener { openLast() }
+        }
+        listOf(thumb, photo, withNote, button("⚙") { showSettings { fit() } }).forEach {
+            bar.addView(it, LinearLayout.LayoutParams(dp(76), dp(64)).apply { setMargins(dp(4), dp(8), dp(4), dp(8)) })
         }
         root.addView(bar, if (land) FrameLayout.LayoutParams(-2, -1, Gravity.END) else FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
+        refreshLast()
+    }
+
+    override fun onResume() { super.onResume(); refreshLast() }
+
+    // последний снимок приложения: миниатюра на кнопке и адрес для просмотра
+    private fun refreshLast() {
+        worker.execute {
+            var uri: Uri? = null
+            var picture: Bitmap? = null
+            try {
+                val base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                contentResolver.query(base, arrayOf(MediaStore.Images.Media._ID),
+                    MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?", arrayOf("Pictures/Hero's Foto%"),
+                    MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC")?.use {
+                    if (it.moveToFirst()) uri = ContentUris.withAppendedId(base, it.getLong(0))
+                }
+                uri?.let { picture = contentResolver.loadThumbnail(it, Size(256, 256), null) }
+            } catch (e: Exception) { }
+            runOnUiThread { last = uri; thumb.setImageBitmap(picture) }
+        }
+    }
+
+    private fun openLast() {
+        val uri = last ?: return toast("Пока нет снимков")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (e: ActivityNotFoundException) { toast("Нет приложения для просмотра фото") }
     }
 
     private fun askProject() {
@@ -153,7 +195,7 @@ class MainActivity : ComponentActivity() {
         val values = mapOf("проект" to pref("проект"), "объект" to pref("объект"), "примечание" to note)
         worker.execute {
             val msg = try { "Сохранено: " + save(bmp, time, values) } catch (e: Throwable) { "Ошибка: ${e.message}" }
-            runOnUiThread { toast(msg); enable(true) }
+            runOnUiThread { toast(msg); enable(true); refreshLast() }
         }
     }
 
@@ -191,13 +233,12 @@ class MainActivity : ComponentActivity() {
         val h = bmp.height
         val c = Canvas(bmp)
         val size = minOf(w, h) * prefs.getInt("size", 3) / 100f
-        val color = prefs.getInt("color", Color.BLACK)
+        val color = prefs.getInt("textColor", Color.WHITE)
         val alpha = prefs.getInt("alpha", 50)
-        val light = alpha >= 35 && Color.luminance(color) > 0.35f
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = if (light) Color.BLACK else Color.WHITE
+            this.color = color
             textSize = size
-            setShadowLayer(size / 10, 0f, 0f, if (light) Color.WHITE else Color.BLACK)
+            setShadowLayer(size / 10, 0f, 0f, if (Color.luminance(color) < 0.2f) Color.WHITE else Color.BLACK)
         }
         val pad = size / 2
         val width = minOf((w - 4 * pad).toInt(), text.lines().maxOf { paint.measureText(it) }.toInt() + 2)
@@ -205,7 +246,7 @@ class MainActivity : ComponentActivity() {
         val pos = prefs.getInt("pos", 0)
         val x = if (pos % 2 == 0) pad else w - width - 3 * pad
         val y = if (pos < 2) h - layout.height - 3 * pad else pad
-        val back = Paint().apply { this.color = color; this.alpha = alpha * 255 / 100 }
+        val back = Paint().apply { this.color = Color.BLACK; this.alpha = alpha * 255 / 100 }
         c.drawRect(x, y, x + width + 2 * pad, y + layout.height + 2 * pad, back)
         c.translate(x + pad, y + pad)
         layout.draw(c)
