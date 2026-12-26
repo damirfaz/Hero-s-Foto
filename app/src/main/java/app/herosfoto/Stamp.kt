@@ -38,3 +38,6 @@ fun clean(s: String) = s.replace(Regex("[\\\\/:*?\"<>|\\n]"), "-").trim(' ', '.'
 // длинные поля укорачиваются, чтобы дата и время не обрезались
 fun fileName(v: Map<String, String>, order: List<String>, sep: String, on: (String) -> Boolean) =
     order.filter { on(it) && !v[it].isNullOrEmpty() }.joinToString(sep) { clean(v[it]!!).take(30) }
+
+// в имени файла дата всегда «год месяц число», чтобы файлы сортировались по порядку
+fun fileDate(now: Date): String = SimpleDateFormat("yyyyMMdd", Locale.US).format(now)

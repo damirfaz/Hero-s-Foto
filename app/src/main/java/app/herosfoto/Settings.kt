@@ -108,7 +108,7 @@ fun MainActivity.showSettings(done: () -> Unit) {
     update = {
         val v = mapOf("проект" to project.text.toString(), "объект" to obj.text.toString(), "примечание" to "текст") +
             stampValues(Date(), DATES[date.selectedItemPosition], TIMES[time.selectedItemPosition], prefs.getInt("number", 1))
-        sample.text = "Файл: " + fileName(v, order, seps[sep.selectedItemPosition]) { file[it]!! } +
+        sample.text = "Файл: " + fileName(v + ("дата" to fileDate(Date())), order, seps[sep.selectedItemPosition]) { file[it]!! } +
             ".jpg\n\n" + caption(v, order, labels.isChecked) { photo[it]!! }
     }
     labels.setOnCheckedChangeListener { _, _ -> update() }

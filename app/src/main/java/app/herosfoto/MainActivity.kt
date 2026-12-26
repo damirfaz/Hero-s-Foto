@@ -2,11 +2,8 @@ package app.herosfoto
 
 import android.Manifest
 import android.app.AlertDialog
-import android.content.ActivityNotFoundException
-import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
-import android.net.Uri
 import android.util.Size
 import android.content.res.Configuration
 import android.graphics.*
@@ -18,6 +15,7 @@ import android.text.TextPaint
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,7 +33,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var box: FrameLayout
     private val shots = mutableListOf<View>()
     private lateinit var thumb: ImageView
-    private var last: Uri? = null
+    private lateinit var mark: View
+    private lateinit var flash: TextView
+    private var torch = false
     fun pref(k: String, d: String = "") = prefs.getString(k, d)!!
     fun formats() = listOf("16:9", "4:3", "3:2", "9:16", "3:4", "2:3", "1:1")
     fun format() = pref("format").takeIf { it in formats() } ?: "4:3"
@@ -81,13 +81,8 @@ class MainActivity : ComponentActivity() {
         }
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(box, -1, -1) }
 
-        val flashOn = camera.imageCaptureFlashMode == ImageCapture.FLASH_MODE_ON
-        val flash = button(if (flashOn) "⚡ вкл" else "⚡ выкл") { b ->
-            val on = camera.imageCaptureFlashMode != ImageCapture.FLASH_MODE_ON
-            camera.imageCaptureFlashMode = if (on) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
-            b.text = if (on) "⚡ вкл" else "⚡ выкл"
-        }
-        root.addView(flash, FrameLayout.LayoutParams(dp(80), dp(56), Gravity.TOP or Gravity.START).apply { setMargins(dp(16), dp(16), 0, 0) })
+        flash = button(lightLabel()) { lightMenu() }
+        root.addView(flash, FrameLayout.LayoutParams(dp(128), dp(56), Gravity.TOP or Gravity.START).apply { setMargins(dp(16), dp(16), 0, 0) })
 
         val bar = LinearLayout(this).apply { orientation = if (land) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         val photo = button("Фото") { shoot(false) }
@@ -96,16 +91,29 @@ class MainActivity : ComponentActivity() {
         shots.forEach { it.isEnabled = !busy }
         thumb = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-            background = GradientDrawable().apply { setColor(Color.DKGRAY); cornerRadius = dp(8).toFloat(); setStroke(dp(2), Color.WHITE) }
-            alpha = 0.7f
-            contentDescription = "Просмотр фото"
-            setOnClickListener { openLast() }
+            background = GradientDrawable().apply { setColor(Color.DKGRAY); cornerRadius = dp(29).toFloat() }
+            clipToOutline = true
         }
-        listOf(thumb, photo, withNote, button("⚙") { showSettings { fit() } }).forEach {
+        val frame = FrameLayout(this).apply {
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = GradientDrawable().apply { cornerRadius = dp(32).toFloat(); setStroke(dp(2), Color.WHITE) }
+            alpha = 0.7f
+            contentDescription = "Все фото"
+            addView(thumb, -1, -1)
+            setOnClickListener { startActivity(Intent(context, GalleryActivity::class.java)) }
+        }
+        listOf(frame, photo, withNote, button("⚙") { showSettings { fit() } }).forEach {
             bar.addView(it, LinearLayout.LayoutParams(dp(76), dp(64)).apply { setMargins(dp(4), dp(8), dp(4), dp(8)) })
         }
         root.addView(bar, if (land) FrameLayout.LayoutParams(-2, -1, Gravity.END) else FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        // водяной знак поверх кадра и кнопок, нажатия проходят сквозь него
+        mark = object : View(this) {
+            override fun onDraw(canvas: Canvas) {
+                drawCaption(canvas, width, height, liveCaption())
+                postInvalidateDelayed(500)
+            }
+        }
+        root.addView(mark, FrameLayout.LayoutParams(0, 0, Gravity.CENTER))
         setContentView(root)
         refreshLast()
     }
@@ -115,26 +123,42 @@ class MainActivity : ComponentActivity() {
     // последний снимок приложения: миниатюра на кнопке и адрес для просмотра
     private fun refreshLast() {
         worker.execute {
-            var uri: Uri? = null
-            var picture: Bitmap? = null
-            try {
-                val base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                contentResolver.query(base, arrayOf(MediaStore.Images.Media._ID),
-                    MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?", arrayOf("Pictures/Hero's Foto%"),
-                    MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC")?.use {
-                    if (it.moveToFirst()) uri = ContentUris.withAppendedId(base, it.getLong(0))
-                }
-                uri?.let { picture = contentResolver.loadThumbnail(it, Size(256, 256), null) }
-            } catch (e: Exception) { }
-            runOnUiThread { last = uri; thumb.setImageBitmap(picture) }
+            val picture = try {
+                appPhotos().firstOrNull()?.let { contentResolver.loadThumbnail(it, Size(256, 256), null) }
+            } catch (e: Exception) { null }
+            runOnUiThread { thumb.setImageBitmap(picture) }
         }
     }
 
-    private fun openLast() {
-        val uri = last ?: return toast("Пока нет снимков")
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        } catch (e: ActivityNotFoundException) { toast("Нет приложения для просмотра фото") }
+    private fun lightLabel() = when {
+        torch -> "💡 свет"
+        camera.imageCaptureFlashMode == ImageCapture.FLASH_MODE_ON -> "⚡ вспышка"
+        else -> "⚡ без света"
+    }
+
+    private fun light(flashOn: Boolean, torchOn: Boolean) {
+        camera.imageCaptureFlashMode = if (flashOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        camera.enableTorch(torchOn)
+        torch = torchOn
+        flash.text = lightLabel()
+    }
+
+    private fun lightMenu() {
+        val menu = PopupMenu(this, flash)
+        menu.menu.add(0, 0, 0, "Без света")
+        menu.menu.add(0, 1, 1, "Со вспышкой")
+        menu.menu.add(0, 2, 2, if (torch) "Отключить свет" else "Включить свет")
+        menu.setOnMenuItemClickListener { light(it.itemId == 1, it.itemId == 2 && !torch); true }
+        menu.show()
+    }
+
+    // при сворачивании камера гасит свет сама, обновляем подпись
+    override fun onStop() { super.onStop(); torch = false; flash.text = lightLabel() }
+
+    private fun liveCaption(): String {
+        val values = mapOf("проект" to pref("проект"), "объект" to pref("объект")) +
+            stampValues(Date(), pref("date", DATES[0]), pref("time", TIMES[0]), prefs.getInt("number", 1))
+        return caption(values, order(), pref("labels", "1") == "1") { isOn("p", it) }
     }
 
     private fun askProject() {
@@ -154,6 +178,7 @@ class MainActivity : ComponentActivity() {
         var w = box.width
         var h = (w / r).toInt()
         if (h > box.height) { h = box.height; w = (h * r).toInt() }
+        if (mark.layoutParams.width != w || mark.layoutParams.height != h) mark.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
         val p = preview.layoutParams as FrameLayout.LayoutParams
         if (p.width != w || p.height != h) preview.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
     }
@@ -185,10 +210,13 @@ class MainActivity : ComponentActivity() {
 
     private fun askNote(bmp: Bitmap, time: Date) {
         val input = EditText(this)
-        AlertDialog.Builder(this).setTitle("Примечание").setView(input).setCancelable(false)
+        val dialog = AlertDialog.Builder(this).setTitle("Примечание").setView(input).setCancelable(false)
             .setPositiveButton("Сохранить") { _, _ -> finishShot(bmp, time, input.text.toString().trim()) }
             .setNegativeButton("Без примечания") { _, _ -> finishShot(bmp, time, "") }
-            .show()
+            .create()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        input.requestFocus()
+        dialog.show()
     }
 
     private fun finishShot(bmp: Bitmap, time: Date, note: String) {
@@ -213,8 +241,8 @@ class MainActivity : ComponentActivity() {
         val number = prefs.getInt("number", 1)
         val values = fields + stampValues(now, pref("date", DATES[0]), pref("time", TIMES[0]), number)
         val order = order()
-        drawCaption(bmp, caption(values, order, pref("labels", "1") == "1") { isOn("p", it) })
-        val name = fileName(values, order, pref("sep", "_")) { isOn("f", it) }
+        drawCaption(Canvas(bmp), bmp.width, bmp.height, caption(values, order, pref("labels", "1") == "1") { isOn("p", it) })
+        val name = fileName(values + ("дата" to fileDate(now)), order, pref("sep", "_")) { isOn("f", it) }
         val folder = clean(fields["проект"] ?: "")
         val cv = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "$name.jpg")
@@ -227,11 +255,8 @@ class MainActivity : ComponentActivity() {
         return "$name.jpg"
     }
 
-    private fun drawCaption(bmp: Bitmap, text: String) {
+    private fun drawCaption(c: Canvas, w: Int, h: Int, text: String) {
         if (text.isEmpty()) return
-        val w = bmp.width
-        val h = bmp.height
-        val c = Canvas(bmp)
         val size = minOf(w, h) * prefs.getInt("size", 3) / 100f
         val color = prefs.getInt("textColor", Color.WHITE)
         val alpha = prefs.getInt("alpha", 50)
@@ -241,14 +266,17 @@ class MainActivity : ComponentActivity() {
             setShadowLayer(size / 10, 0f, 0f, if (Color.luminance(color) < 0.2f) Color.WHITE else Color.BLACK)
         }
         val pad = size / 2
+        val inner = size / 4
         val width = minOf((w - 4 * pad).toInt(), text.lines().maxOf { paint.measureText(it) }.toInt() + 2)
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width).build()
         val pos = prefs.getInt("pos", 0)
-        val x = if (pos % 2 == 0) pad else w - width - 3 * pad
-        val y = if (pos < 2) h - layout.height - 3 * pad else pad
+        val x = if (pos % 2 == 0) pad else w - width - 2 * inner - pad
+        val y = if (pos < 2) h - layout.height - 2 * inner - pad else pad
         val back = Paint().apply { this.color = Color.BLACK; this.alpha = alpha * 255 / 100 }
-        c.drawRect(x, y, x + width + 2 * pad, y + layout.height + 2 * pad, back)
-        c.translate(x + pad, y + pad)
+        c.drawRect(x, y, x + width + 2 * inner, y + layout.height + 2 * inner, back)
+        c.save()
+        c.translate(x + inner, y + inner)
         layout.draw(c)
+        c.restore()
     }
 }
