@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.util.Size
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
@@ -13,6 +14,7 @@ import android.provider.MediaStore
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.view.Gravity
+import android.view.OrientationEventListener
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -34,6 +36,9 @@ class MainActivity : ComponentActivity() {
     private val shots = mutableListOf<View>()
     private lateinit var thumb: ImageView
     private lateinit var mark: View
+    private var turn = 0
+    private var zoomButtons = listOf<TextView>()
+    private var turnables = listOf<View>()
     private lateinit var flash: TextView
     private var torch = false
     fun pref(k: String, d: String = "") = prefs.getString(k, d)!!
@@ -44,8 +49,8 @@ class MainActivity : ComponentActivity() {
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private fun button(t: String, onClick: (TextView) -> Unit) = TextView(this).apply {
-        text = t; textSize = 16f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-        background = GradientDrawable().apply { setColor(Color.DKGRAY); cornerRadius = dp(32).toFloat(); setStroke(dp(1), Color.WHITE) }
+        text = t; textSize = 15f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+        background = GradientDrawable().apply { setColor(Color.DKGRAY); cornerRadius = dp(36).toFloat(); setStroke(dp(1), Color.WHITE) }
         alpha = 0.7f
         setOnClickListener { onClick(this) }
     }
@@ -65,14 +70,7 @@ class MainActivity : ComponentActivity() {
         if (state == null) askProject()
     }
 
-    // поворот не пересоздаёт экран, чтобы не потерять снимок, ждущий примечания
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        buildUi()
-    }
-
     private fun buildUi() {
-        val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val busy = shots.any { !it.isEnabled }
         (preview.parent as? ViewGroup)?.removeView(preview)
         box = FrameLayout(this).apply {
@@ -82,34 +80,53 @@ class MainActivity : ComponentActivity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(box, -1, -1) }
 
         flash = button(lightLabel()) { lightMenu() }
-        root.addView(flash, FrameLayout.LayoutParams(dp(128), dp(56), Gravity.TOP or Gravity.START).apply { setMargins(dp(16), dp(16), 0, 0) })
+        root.addView(flash, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.TOP or Gravity.START).apply { setMargins(dp(16), dp(16), 0, 0) })
 
-        val bar = LinearLayout(this).apply { orientation = if (land) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        val zooms = LinearLayout(this)
+        zoomButtons = (1..3).map { n ->
+            button("х$n") { setZoom(n) }.also {
+                zooms.addView(it, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginStart = dp(6) })
+            }
+        }
+        root.addView(zooms, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(26), dp(16), 0) })
+        showZoom(1)
+
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER }
         val photo = button("Фото") { shoot(false) }
         val withNote = button("Фото\n+ текст") { shoot(true) }
         shots.clear(); shots.add(photo); shots.add(withNote)
         shots.forEach { it.isEnabled = !busy }
         thumb = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = GradientDrawable().apply { setColor(Color.DKGRAY); cornerRadius = dp(29).toFloat() }
+            background = GradientDrawable().apply { setColor(Color.DKGRAY); cornerRadius = dp(33).toFloat() }
             clipToOutline = true
         }
         val frame = FrameLayout(this).apply {
             setPadding(dp(3), dp(3), dp(3), dp(3))
-            background = GradientDrawable().apply { cornerRadius = dp(32).toFloat(); setStroke(dp(2), Color.WHITE) }
+            background = GradientDrawable().apply { cornerRadius = dp(36).toFloat(); setStroke(dp(2), Color.WHITE) }
             alpha = 0.7f
             contentDescription = "Все фото"
             addView(thumb, -1, -1)
             setOnClickListener { startActivity(Intent(context, GalleryActivity::class.java)) }
         }
-        listOf(frame, photo, withNote, button("⚙") { showSettings { fit() } }).forEach {
-            bar.addView(it, LinearLayout.LayoutParams(dp(76), dp(64)).apply { setMargins(dp(4), dp(8), dp(4), dp(8)) })
+        val gear = button("⚙") { showSettings { fit() } }
+        turnables = listOf(flash, frame, photo, withNote, gear) + zoomButtons
+        listOf(frame, photo, withNote, gear).forEach {
+            bar.addView(it, LinearLayout.LayoutParams(dp(72), dp(72)).apply { setMargins(dp(4), dp(8), dp(4), dp(8)) })
         }
-        root.addView(bar, if (land) FrameLayout.LayoutParams(-2, -1, Gravity.END) else FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        root.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         // водяной знак поверх кадра и кнопок, нажатия проходят сквозь него
         mark = object : View(this) {
             override fun onDraw(canvas: Canvas) {
-                drawCaption(canvas, width, height, liveCaption())
+                val side = turn % 180 != 0 && this@MainActivity.upright()
+                val cw = if (side) height else width
+                val ch = if (side) width else height
+                canvas.save()
+                canvas.translate(width / 2f, height / 2f)
+                if (this@MainActivity.upright()) canvas.rotate(-turn.toFloat())
+                canvas.translate(-cw / 2f, -ch / 2f)
+                drawCaption(canvas, cw, ch, liveCaption())
+                canvas.restore()
                 postInvalidateDelayed(500)
             }
         }
@@ -118,7 +135,7 @@ class MainActivity : ComponentActivity() {
         refreshLast()
     }
 
-    override fun onResume() { super.onResume(); refreshLast() }
+    override fun onResume() { super.onResume(); sensor.enable(); refreshLast() }
 
     // последний снимок приложения: миниатюра на кнопке и адрес для просмотра
     private fun refreshLast() {
@@ -130,10 +147,45 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun upright() = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+
+    // угол поворота телефона; кнопки остаются на месте и поворачивают подписи
+    private val sensor by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(o: Int) {
+                if (o == ORIENTATION_UNKNOWN) return
+                val away = Math.abs((o - turn + 540) % 360 - 180)
+                if (away < 60) return
+                turn = (o + 45) / 90 * 90 % 360
+                turnables.forEach { v -> v.animate().rotation(v.rotation + ((-turn - v.rotation + 900) % 360 - 180)) }
+                fit()
+                mark.invalidate()
+            }
+        }
+    }
+
+    override fun onPause() { sensor.disable(); super.onPause() }
+
+    // окна с текстом разворачиваются вслед за телефоном, после закрытия экран снова закреплён
+    fun AlertDialog.showUpright() {
+        this@MainActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        setOnDismissListener { this@MainActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        show()
+    }
+
+    private fun setZoom(n: Int) {
+        val max = camera.zoomState.value?.maxZoomRatio ?: return
+        camera.setZoomRatio(minOf(n.toFloat(), max))
+        if (n > max) toast("Максимальный зум этой камеры: " + max)
+        showZoom(n)
+    }
+
+    private fun showZoom(n: Int) = zoomButtons.forEachIndexed { i, b -> b.setTextColor(if (i == n - 1) Color.YELLOW else Color.WHITE) }
+
     private fun lightLabel() = when {
-        torch -> "💡 свет"
-        camera.imageCaptureFlashMode == ImageCapture.FLASH_MODE_ON -> "⚡ вспышка"
-        else -> "⚡ без света"
+        torch -> "💡\nсвет"
+        camera.imageCaptureFlashMode == ImageCapture.FLASH_MODE_ON -> "⚡\nвсп."
+        else -> "⚡\nнет"
     }
 
     private fun light(flashOn: Boolean, torchOn: Boolean) {
@@ -144,16 +196,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun lightMenu() {
-        val menu = PopupMenu(this, flash)
-        menu.menu.add(0, 0, 0, "Без света")
-        menu.menu.add(0, 1, 1, "Со вспышкой")
-        menu.menu.add(0, 2, 2, if (torch) "Отключить свет" else "Включить свет")
-        menu.setOnMenuItemClickListener { light(it.itemId == 1, it.itemId == 2 && !torch); true }
-        menu.show()
+        val items = arrayOf("Без света", "Со вспышкой", if (torch) "Отключить свет" else "Включить свет")
+        AlertDialog.Builder(this).setItems(items) { _, i -> light(i == 1, i == 2 && !torch) }.create().showUpright()
     }
 
     // при сворачивании камера гасит свет сама, обновляем подпись
-    override fun onStop() { super.onStop(); torch = false; flash.text = lightLabel() }
+    override fun onStop() { super.onStop(); torch = false; flash.text = lightLabel(); camera.setZoomRatio(1f); showZoom(1) }
 
     private fun liveCaption(): String {
         val values = mapOf("проект" to pref("проект"), "объект" to pref("объект")) +
@@ -169,12 +217,13 @@ class MainActivity : ComponentActivity() {
         AlertDialog.Builder(this).setTitle("Что снимаем?").setView(list).setCancelable(false)
             .setPositiveButton("Начать") { _, _ ->
                 prefs.edit().apply { edits.forEach { putString(it.first, it.second.text.toString().trim()) } }.apply()
-            }.show()
+            }.create().showUpright()
     }
 
     private fun fit() {
         if (box.width == 0 || box.height == 0) return
-        val r = ratio(format())
+        var r = ratio(format())
+        if (turn % 180 != 0 && upright()) r = 1 / r
         var w = box.width
         var h = (w / r).toInt()
         if (h > box.height) { h = box.height; w = (h * r).toInt() }
@@ -216,7 +265,7 @@ class MainActivity : ComponentActivity() {
             .create()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         input.requestFocus()
-        dialog.show()
+        dialog.showUpright()
     }
 
     private fun finishShot(bmp: Bitmap, time: Date, note: String) {

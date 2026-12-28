@@ -131,5 +131,5 @@ fun MainActivity.showSettings(done: () -> Unit) {
             }.apply()
             done()
         }
-        .setNegativeButton("Отмена", null).show()
+        .setNegativeButton("Отмена", null).create().showUpright()
 }
