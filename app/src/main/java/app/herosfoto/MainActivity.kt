@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.View
 import android.view.ViewGroup
@@ -76,6 +77,24 @@ class MainActivity : ComponentActivity() {
         box = FrameLayout(this).apply {
             addView(preview)
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> post { fit() } }
+        }
+        // кольцо в точке касания; саму фокусировку по касанию выполняет CameraX
+        val ring = View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(2), Color.YELLOW) }
+            visibility = View.INVISIBLE
+        }
+        box.addView(ring, FrameLayout.LayoutParams(dp(64), dp(64)))
+        val hide = Runnable { ring.visibility = View.INVISIBLE }
+        camera.isTapToFocusEnabled = true
+        preview.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 300) {
+                ring.x = preview.x + e.x - dp(32)
+                ring.y = preview.y + e.y - dp(32)
+                ring.visibility = View.VISIBLE
+                ring.removeCallbacks(hide)
+                ring.postDelayed(hide, 1200)
+            }
+            false
         }
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(box, -1, -1) }
 
@@ -166,10 +185,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() { sensor.disable(); super.onPause() }
 
-    // окна с текстом разворачиваются вслед за телефоном, после закрытия экран снова закреплён
+    // экран не поворачиваем; только если телефон на боку, на время ввода текста
+    // фон гасится в чёрный, а окно и клавиатура разворачиваются к пользователю
     fun AlertDialog.showUpright() {
-        this@MainActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-        setOnDismissListener { this@MainActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        val screen = this@MainActivity.findViewById<View>(android.R.id.content)
+        if (turn != 0) {
+            screen.alpha = 0f
+            this@MainActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        }
+        setOnDismissListener {
+            this@MainActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            screen.postDelayed({ screen.alpha = 1f }, 500)
+        }
         show()
     }
 
@@ -195,9 +222,18 @@ class MainActivity : ComponentActivity() {
         flash.text = lightLabel()
     }
 
+    // список света рисуется прямо на экране и поворачивается сам, без поворота фона
     private fun lightMenu() {
-        val items = arrayOf("Без света", "Со вспышкой", if (torch) "Отключить свет" else "Включить свет")
-        AlertDialog.Builder(this).setItems(items) { _, i -> light(i == 1, i == 2 && !torch) }.create().showUpright()
+        val shade = FrameLayout(this)
+        fun close() { (shade.parent as? ViewGroup)?.removeView(shade) }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; rotation = -turn.toFloat() }
+        listOf("Без света", "Со вспышкой", if (torch) "Отключить свет" else "Включить свет").forEachIndexed { i, name ->
+            val item = button(name) { light(i == 1, i == 2 && !torch); close() }
+            panel.addView(item, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(6) })
+        }
+        shade.addView(panel, FrameLayout.LayoutParams(dp(220), -2, Gravity.CENTER))
+        shade.setOnClickListener { close() }
+        addContentView(shade, ViewGroup.LayoutParams(-1, -1))
     }
 
     // при сворачивании камера гасит свет сама, обновляем подпись
