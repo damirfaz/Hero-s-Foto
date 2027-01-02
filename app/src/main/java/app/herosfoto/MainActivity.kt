@@ -23,6 +23,7 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
+import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
 import java.util.Date
@@ -38,7 +39,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var thumb: ImageView
     private lateinit var mark: View
     private var turn = 0
-    private var zoomButtons = listOf<TextView>()
+    private lateinit var zoomButton: TextView
     private var turnables = listOf<View>()
     private lateinit var flash: TextView
     private var torch = false
@@ -59,6 +60,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         camera = LifecycleCameraController(this)
+        // явно берём полный кадр 4:3, иначе камера может выбрать обрезанный поток
+        camera.previewTargetSize = CameraController.OutputSize(AspectRatio.RATIO_4_3)
+        camera.imageCaptureTargetSize = CameraController.OutputSize(AspectRatio.RATIO_4_3)
         preview = PreviewView(this).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -101,14 +105,9 @@ class MainActivity : ComponentActivity() {
         flash = button(lightLabel()) { lightMenu() }
         root.addView(flash, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.TOP or Gravity.START).apply { setMargins(dp(16), dp(16), 0, 0) })
 
-        val zooms = LinearLayout(this)
-        zoomButtons = (1..3).map { n ->
-            button("х$n") { setZoom(n) }.also {
-                zooms.addView(it, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginStart = dp(6) })
-            }
-        }
-        root.addView(zooms, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(26), dp(16), 0) })
-        showZoom(1)
+        flash.textSize = 22f
+        zoomButton = button("х1") { zoomMenu() }
+        root.addView(zoomButton, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(16), dp(16), 0) })
 
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER }
         val photo = button("Фото") { shoot(false) }
@@ -129,7 +128,7 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { startActivity(Intent(context, GalleryActivity::class.java)) }
         }
         val gear = button("⚙") { showSettings { fit() } }
-        turnables = listOf(flash, frame, photo, withNote, gear) + zoomButtons
+        turnables = listOf(flash, frame, photo, withNote, gear) + zoomButton
         listOf(frame, photo, withNote, gear).forEach {
             bar.addView(it, LinearLayout.LayoutParams(dp(72), dp(72)).apply { setMargins(dp(4), dp(8), dp(4), dp(8)) })
         }
@@ -207,12 +206,30 @@ class MainActivity : ComponentActivity() {
         showZoom(n)
     }
 
-    private fun showZoom(n: Int) = zoomButtons.forEachIndexed { i, b -> b.setTextColor(if (i == n - 1) Color.YELLOW else Color.WHITE) }
+    private fun showZoom(n: Int) { zoomButton.text = "х$n" }
+
+    // выпадающий список под кнопкой; пункты повёрнуты к пользователю, фон не трогается
+    private fun dropdown(side: Int, labels: List<String>, pick: (Int) -> Unit) {
+        val shade = FrameLayout(this)
+        fun close() { (shade.parent as? ViewGroup)?.removeView(shade) }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        labels.forEachIndexed { i, label ->
+            val item = button(label) { close(); pick(i) }
+            item.textSize = 22f
+            item.rotation = -turn.toFloat()
+            list.addView(item, LinearLayout.LayoutParams(dp(72), dp(72)).apply { topMargin = dp(8) })
+        }
+        shade.addView(list, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or side).apply { setMargins(dp(16), dp(88), dp(16), 0) })
+        shade.setOnClickListener { close() }
+        addContentView(shade, ViewGroup.LayoutParams(-1, -1))
+    }
+
+    private fun zoomMenu() = dropdown(Gravity.END, listOf("х1", "х2", "х3")) { setZoom(it + 1) }
 
     private fun lightLabel() = when {
-        torch -> "💡\nсвет"
-        camera.imageCaptureFlashMode == ImageCapture.FLASH_MODE_ON -> "⚡\nвсп."
-        else -> "⚡\nнет"
+        torch -> "💡"
+        camera.imageCaptureFlashMode == ImageCapture.FLASH_MODE_ON -> "⚡"
+        else -> "⚡✕"
     }
 
     private fun light(flashOn: Boolean, torchOn: Boolean) {
@@ -222,19 +239,7 @@ class MainActivity : ComponentActivity() {
         flash.text = lightLabel()
     }
 
-    // список света рисуется прямо на экране и поворачивается сам, без поворота фона
-    private fun lightMenu() {
-        val shade = FrameLayout(this)
-        fun close() { (shade.parent as? ViewGroup)?.removeView(shade) }
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; rotation = -turn.toFloat() }
-        listOf("Без света", "Со вспышкой", if (torch) "Отключить свет" else "Включить свет").forEachIndexed { i, name ->
-            val item = button(name) { light(i == 1, i == 2 && !torch); close() }
-            panel.addView(item, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(6) })
-        }
-        shade.addView(panel, FrameLayout.LayoutParams(dp(220), -2, Gravity.CENTER))
-        shade.setOnClickListener { close() }
-        addContentView(shade, ViewGroup.LayoutParams(-1, -1))
-    }
+    private fun lightMenu() = dropdown(Gravity.START, listOf("⚡✕", "⚡", "💡")) { light(it == 1, it == 2) }
 
     // при сворачивании камера гасит свет сама, обновляем подпись
     override fun onStop() { super.onStop(); torch = false; flash.text = lightLabel(); camera.setZoomRatio(1f); showZoom(1) }
